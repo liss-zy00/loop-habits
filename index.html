@@ -205,21 +205,28 @@ function st(h,k){ // 'yes' | 'auto' | 'skip' | 'no'
   return 'no';
 }
 
-/* ===== pontuação (suavização exponencial, como no Loop) ===== */
+/* ===== pontuação: mesma conta do Loop original (uhabits-core, ScoreList.recompute), conferida dia a dia =====
+   - suavização exponencial: perde metade a cada 13 dias (diário) sem marcar
+   - sim/não com meta menor que diária (ex. 3x/semana): janela e meta dobradas (6 em 14 dias)
+   - dia pulado não conta: fica fora da janela e não mexe na pontuação
+   - numérico "no máximo": começa em 100% e dia sem registro vale 0 (dentro do limite) */
 function scoreSeries(h){
   const t=today(),tk=fmt(t),keys=Object.keys(h.checks).filter(k=>k<=tk).sort();
   if(!keys.length)return [{date:tk,score:0}];
-  const mult=Math.pow(0.5,Math.sqrt(h.n/h.d)/13);
-  let score=0;const out=[];
+  const num=h.type==='numeric',atmost=num&&h.cmp==='atmost';
+  const same=num||h.n===h.d,n0=same?1:h.n,d0=same?1:h.d,freq=n0/d0 /* 7x por semana = diário, como no Loop */,mult=Math.pow(0.5,Math.sqrt(freq)/13);
+  const N=!num&&freq<1?n0*2:n0,D=!num&&freq<1?d0*2:d0;
+  const win=[];let sum=0,score=atmost?1:0;const out=[];
   for(let d=P(keys[0]);d<=t;d=addDays(d,1)){
     const k=fmt(d),v=h.checks[k];
     if(v!==-1){
+      const val=num?Math.max(0,v===undefined?0:v):(v===1?1:0);
+      win.push(val);sum+=val;
+      if(win.length>D)sum-=win.shift();
       let x;
-      if(h.type==='numeric'){
-        if(v===undefined)x=0;
-        else if(h.cmp==='atmost')x=v<=h.target?1:(v>0?Math.max(0,h.target/v):0);
-        else x=h.target>0?Math.min(1,v/h.target):1;
-      }else x=h.d===1?(v===1?1:0):Math.min(1,winDone(h,d)/h.n);
+      if(!num)x=Math.min(1,sum/N);
+      else if(!atmost)x=h.target>0?Math.min(1,sum/h.target):1;
+      else x=h.target>0?Math.min(1,Math.max(0,1-(sum-h.target)/h.target)):(sum>0?0:1);
       score=score*mult+x*(1-mult);
     }
     out.push({date:k,score});
@@ -364,8 +371,19 @@ function cellTap(h,k,btn){
   }else if(h.checks[k]===1)delete h.checks[k];else h.checks[k]=1;
   save();
   const row=btn&&btn.closest&&btn.closest('.row');
-  if(row)refreshRow(row,h,k);else render();
+  if(row){refreshRow(row,h,k);resortSoon()}else render();
   if(navigator.vibrate)navigator.vibrate(12);
+}
+/* com ordem por pontuação/status ou "ocultar concluídos", reorganiza a lista ~1 s depois do último toque
+   (esperar evita a linha fugir do dedo quando se toca várias vezes seguidas) */
+let resortT;
+function resortSoon(){
+  if(S.settings.sort==='manual'&&!S.settings.hideDone)return;
+  clearTimeout(resortT);
+  resortT=setTimeout(()=>{
+    if(view.name!=='list'||drag||document.querySelector('.sheet'))return;
+    const y=scrollY;safeRender();scrollTo(0,y);
+  },1000);
 }
 function bindCell(b,h,k){
   let timer,sx,sy,fired=false;
